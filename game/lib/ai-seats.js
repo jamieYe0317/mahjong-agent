@@ -83,6 +83,10 @@ export function people(room) {
  *   pass a stand-in.
  * - `restartMs`: tests shorten the pause before a restart.
  * - `random`: picks the nickname of a new agent; tests pass a fixed one.
+ * - `environment(kind, env)`: changes what a process of this kind finds in its
+ *   environment.
+ * - `onStopped(name)`: called when a process stopped by itself. When it
+ *   returns true it has dealt with the seat, which is then not started again.
  */
 export function createAISeats({
   commands,
@@ -92,6 +96,8 @@ export function createAISeats({
   spawn,
   restartMs = RESTART_MS,
   random = Math.random,
+  environment: seatEnvironment = (_kind, env) => env,
+  onStopped = () => false,
 }) {
   // name -> { kind, room, seat, version, child, restarts }
   const seats = new Map();
@@ -126,7 +132,7 @@ export function createAISeats({
       detached: true,
       stdio: ["ignore", "inherit", "inherit"],
       env: {
-        ...environment,
+        ...seatEnvironment(entry.kind, environment),
         MAHJONG_AI_URL: url,
         MAHJONG_AI_COOKIE: "session=" + session,
         MAHJONG_AI_ROOM: String(entry.room),
@@ -135,13 +141,15 @@ export function createAISeats({
       },
     });
     entry.child = child;
-    child.on("error", (error) =>
-      console.error(`AI seat ${name} could not start: ${error.message}`),
-    );
+    child.on("error", (error) => {
+      console.error(`AI seat ${name} could not start: ${error.message}`);
+      if (seats.get(name) === entry && !child.pid) onStopped(name);
+    });
     child.on("exit", () => {
       // Stopped on purpose, or replaced by a newer process: nothing to do.
       if (seats.get(name) !== entry || entry.child !== child) return;
       entry.child = null;
+      if (onStopped(name)) return;
       if (++entry.restarts > MAX_RESTARTS) {
         console.error(`AI seat ${name} keeps stopping and stays stopped`);
         return;
@@ -199,6 +207,12 @@ export function createAISeats({
       room.ai = { ...room.ai, [name]: kind };
       start(room, name, kind);
       return name;
+    },
+    /** Let another kind play a seat from now on, under the same name. */
+    swap(room, name, kind) {
+      stop(name);
+      room.ai = { ...room.ai, [name]: kind };
+      start(room, name, kind);
     },
     /** Take an AI player out of a room and stop its process. */
     remove(room, name) {

@@ -1,4 +1,5 @@
 import { useEffect, useRef, useState } from "react";
+import { QUICK_LINES } from "../lib/quick-lines.js";
 import { playSound, playVoice } from "./table-sound";
 
 // Table talk: what players say, and what they toss at each other. None of it
@@ -12,19 +13,6 @@ export const TOSSES = [
   ["tea", "🍵", "Pour tea", "倒茶"],
   ["coffee", "☕", "Pour coffee", "倒咖啡"],
   ["flower", "🌹", "Send a flower", "送花"],
-];
-/**
- * Lines a player can say with one tap, in English and Chinese. Each one is
- * also spoken: line number i has the clip `line-i` (see tools/make-voice.sh,
- * which repeats the Chinese lines in this order).
- */
-const QUICK_LINES = [
-  ["Hurry up!", "搞快点嘛！"],
-  ["No rush, take your time.", "莫慌，慢慢来。"],
-  ["Nicely played!", "打得好！"],
-  ["Lucky you!", "手气不错哦！"],
-  ["Oops, that was my tile.", "哎呀，点炮了。"],
-  ["One more round!", "再来一局！"],
 ];
 /** The longest line the server accepts, in characters. */
 const TALK_LENGTH = 40;
@@ -41,9 +29,10 @@ const CHAT_KEPT = 60;
  * and a field for a line of one's own. `talk` is `room.talk`; the panel adds
  * the lines it has not seen yet to its own, longer list. `name` is the viewer.
  * Only a seated player gets `onSay(text)`; without it the panel is read-only.
+ * With `quickOnly` there is no field for a line of one's own.
  * Each line also appears as a bubble next to its player (see `TableSocial`).
  */
-export function ChatPanel({ talk, name, onSay, tr }) {
+export function ChatPanel({ talk, name, onSay, quickOnly, tr }) {
   const [lines, setLines] = useState([]);
   const [text, setText] = useState("");
   const list = useRef(null);
@@ -114,22 +103,24 @@ export function ChatPanel({ talk, name, onSay, tr }) {
                 </button>
               ))}
             </div>
-            <form
-              className="talk-form"
-              onSubmit={(e) => {
-                e.preventDefault();
-                say(text);
-              }}
-            >
-              <input
-                value={text}
-                maxLength={TALK_LENGTH}
-                aria-label={tr("Your line", "想说的话")}
-                placeholder={tr("Say something…", "说点什么…")}
-                onChange={(e) => setText(e.target.value)}
-              />
-              <button className="primary">{tr("Send", "发送")}</button>
-            </form>
+            {!quickOnly && (
+              <form
+                className="talk-form"
+                onSubmit={(e) => {
+                  e.preventDefault();
+                  say(text);
+                }}
+              >
+                <input
+                  value={text}
+                  maxLength={TALK_LENGTH}
+                  aria-label={tr("Your line", "想说的话")}
+                  placeholder={tr("Say something…", "说点什么…")}
+                  onChange={(e) => setText(e.target.value)}
+                />
+                <button className="primary">{tr("Send", "发送")}</button>
+              </form>
+            )}
           </>
         ) : (
           <p className="chat-closed">

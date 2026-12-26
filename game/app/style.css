@@ -412,6 +412,13 @@ input {
 .s2 .ai-adds {
   flex-direction: row;
 }
+/* The demo's longer labels stand below each other and wrap on a phone. */
+.seat .ai-adds.demo {
+  flex-direction: column;
+}
+.seat .ai-adds.demo .ai-add {
+  white-space: normal;
+}
 .seat .ai-add,
 .seat .ai-remove {
   white-space: nowrap;
@@ -487,6 +494,27 @@ aside {
 }
 .warning {
   display: none;
+}
+/* The hosted demo says on every page what it is. */
+.demo-bar {
+  margin: 0.35rem 0 0;
+  color: var(--muted);
+  font-size: 0.8rem;
+}
+.demo-bar span,
+.demo-bar a {
+  color: var(--brass);
+}
+/* The longer badge of the demo gets its own line on a narrow name plate. */
+.plate-name .ai-kind {
+  display: block;
+  width: fit-content;
+  margin: 0.15em auto 0;
+}
+/* What the demo's table waits for between hands. */
+.seat-hint {
+  min-height: 1.5em;
+  color: var(--muted);
 }
 @media (max-width: 740px) {
   .warning {

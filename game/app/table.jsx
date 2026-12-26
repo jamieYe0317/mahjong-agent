@@ -1,5 +1,6 @@
 import { useState } from "react";
 import { Avatar } from "./avatar";
+import { AIBadge } from "./demo";
 import { TableEffects } from "./table-effects";
 import { TableSocial, TOSSES } from "./table-social";
 
@@ -32,10 +33,11 @@ export function ledgerNet(ledger, names) {
  * `talk` is the room's recent table talk, shown as bubbles on the table (the
  * chat panel beside the table is `ChatPanel`). A seated viewer gets
  * `onToss(name, item)`: a small menu of things to toss when they press another
- * player's portrait.
+ * player's portrait. `demo` is set in the hosted demo only.
  */
 export function GameTable({
   room,
+  demo,
   game,
   perspective,
   selectedFaces,
@@ -152,7 +154,9 @@ export function GameTable({
               )}
               <b className="plate-name">
                 {player.name}
-                {room.ai?.[player.name] && <span className="ai-badge">AI</span>}
+                {room.ai?.[player.name] && (
+                  <AIBadge kind={room.ai[player.name]} demo={demo} tr={tr} />
+                )}
                 {!online(player.name) && (
                   <span
                     className="offline-dot"

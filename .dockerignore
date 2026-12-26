@@ -1,0 +1,16 @@
+# Send only what the image needs, and never a secret.
+*
+!bot
+!game
+!harness
+**/.env
+**/.env.*
+**/*.local
+**/.data
+**/.next
+**/.venv
+**/__pycache__
+**/node_modules
+**/out
+**/tests
+harness/docs

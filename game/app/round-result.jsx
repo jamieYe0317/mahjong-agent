@@ -36,7 +36,8 @@ function outcome(result, tr) {
  * The settlement of one finished round: a line for the viewer ("You won 6"),
  * then one card for each player, best score first, and the details below.
  * `name` is the viewer; `heading` is the title; with `onReplay` the heading
- * gets the button for the next round. `totals` are the room's running totals
+ * gets the button for the next round, which `replayDisabled` switches off.
+ * `totals` are the room's running totals
  * by player name; with them every card also shows the player's total.
  */
 export function RoundResult({
@@ -46,6 +47,7 @@ export function RoundResult({
   heading,
   name,
   onReplay,
+  replayDisabled,
   totals,
 }) {
   // Rank ties by score and share one scale across the gain and loss bars.
@@ -70,7 +72,9 @@ export function RoundResult({
           </p>
         )}
         {onReplay && (
-          <button onClick={onReplay}>{tr("Play again", "再来一局")}</button>
+          <button disabled={replayDisabled} onClick={onReplay}>
+            {tr("Play again", "再来一局")}
+          </button>
         )}
       </div>
       <ol className="round-scores" aria-label={tr("Final scores", "最终得分")}>

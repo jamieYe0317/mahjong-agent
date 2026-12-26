@@ -11,6 +11,17 @@ import { ChatPanel } from "./table-social";
 import { useTable } from "./table-effects";
 import { TableAudio } from "./table-audio";
 import { Audit } from "./audit";
+import { DEMO_MESSAGES } from "../lib/demo-messages.js";
+import {
+  AIBadge,
+  DemoBar,
+  DEMO_ADD,
+  SeatHint,
+  agentsFull,
+  enterDemo,
+  guestHeaders,
+  guestProtocols,
+} from "./demo";
 // The kinds of AI player the owner of a room can add (see `lib/ai-seats.js`).
 // For each: the button's label and its hint, in English and in Chinese.
 const AI_PLAYERS = {
@@ -46,6 +57,7 @@ const errors = {
     "服务器暂时无法登录或注册，请稍后重试。",
   ],
   invalidRequest: ["Request could not be completed.", "请求未能完成。"],
+  ...DEMO_MESSAGES,
 };
 export default function Page() {
   const [zh, Z] = useState(false),
@@ -58,7 +70,9 @@ export default function Page() {
     [chosen, C] = useState([]),
     [perspective, P] = useState(0),
     [now, T] = useState(0),
-    [retry, R] = useState(0);
+    [retry, R] = useState(0),
+    // What the server says about its hosted demo, or null for the full game.
+    [demo, D] = useState(null);
   const socket = useRef(null),
     tr = (a, b) => (zh ? b : a);
   const suits = [
@@ -68,13 +82,32 @@ export default function Page() {
   ];
   const tileName = (t) => (t % 9) + 1 + " " + suits[Math.floor(t / 9)];
   useEffect(() => {
-    Z(localStorage.lang === "zh");
-    fetch(gameUrl("/auth/me"))
+    try {
+      Z(localStorage.lang === "zh");
+    } catch {
+      // A frame on another site may have no storage: stay with English.
+    }
+    fetch(gameUrl("/auth/me"), { headers: guestHeaders() })
       .then((r) => r.json())
-      .then((d) => N(d.name))
+      .then((d) => {
+        if (!d.demo) return N(d.name);
+        D(d.demo);
+        return sitDown();
+      })
       .catch(() => E("network"))
       .finally(() => L(true));
   }, []);
+  // Take a guest of the demo to their table, a new one if the old is gone.
+  async function sitDown() {
+    try {
+      N(await enterDemo());
+      R((x) => x + 1);
+      E("");
+    } catch (error) {
+      N(null);
+      E(error.message);
+    }
+  }
   useEffect(() => {
     document.documentElement.lang = zh ? "zh-CN" : "en-US";
   }, [zh]);
@@ -87,6 +120,7 @@ export default function Page() {
         (location.protocol === "https:" ? "wss://" : "ws://") +
           location.host +
           gameUrl("/ws"),
+        demo ? guestProtocols() : [],
       );
       socket.current = ws;
       ws.onmessage = (e) => {
@@ -100,8 +134,15 @@ export default function Page() {
       ws.onclose = (e) => {
         if (closed) return;
         S(null);
-        if (e.code === 4001) E("duplicate");
-        else if (e.code === 4002) {
+        if (e.code === 4001) E(demo ? "demoOtherTab" : "duplicate");
+        else if (e.code === 4003) {
+          N(null);
+          E("demoIdle");
+        } else if (demo) {
+          // The server may have started again without this guest.
+          E("network");
+          timer = setTimeout(sitDown, 1800);
+        } else if (e.code === 4002) {
           N(null);
         } else {
           E("network");
@@ -129,6 +170,10 @@ export default function Page() {
   const score = (room?.totals?.[name] ?? 0) + (me >= 0 ? player.score : 0);
   const canReplay =
     room?.owner === name && room.seats.filter(Boolean).length >= 2;
+  // A demo's table starts only when every seat is filled and connected.
+  const waiting =
+    Boolean(state?.demo) &&
+    (state.demo.seating || Boolean(room?.seats.includes(null)));
   const hand = player?.hand ?? player?.win?.hand ?? [];
   // Identical tiles are interchangeable. Highlight one copy in suit order.
   const drawnIndex =
@@ -364,14 +409,21 @@ export default function Page() {
                 tr={tr}
                 language={(value) => {
                   Z(value);
-                  localStorage.lang = value ? "zh" : "en";
+                  try {
+                    localStorage.lang = value ? "zh" : "en";
+                  } catch {
+                    // The language still changes for this visit.
+                  }
                 }}
-                password={() => V("password")}
-                logout={() => auth(null, "logout")}
+                password={demo ? undefined : () => V("password")}
+                logout={demo ? undefined : () => auth(null, "logout")}
               />
             </div>
           )}
         </header>
+        {demo && (
+          <DemoBar demo={demo} room={room} status={state?.demo} tr={tr} />
+        )}
         <aside className="warning">
           {tr(
             "Use a wider screen for the full table.",
@@ -381,12 +433,19 @@ export default function Page() {
         {err && (
           <aside role="alert">
             {tr(...(errors[err] || errors.invalidRequest))}{" "}
-            {err === "duplicate" &&
+            {["duplicate", "demoOtherTab"].includes(err) &&
               button(tr("Reconnect", "重新连接"), () => R((x) => x + 1))}
           </aside>
         )}
         {!loaded ? (
           <p>…</p>
+        ) : demo && !name ? (
+          <section>
+            <h1>{tr("Sichuan Mahjong", "四川麻将")}</h1>
+            <button className="primary" onClick={sitDown}>
+              {tr("Open a new table", "开一张新桌")}
+            </button>
+          </section>
         ) : !name ? (
           <section className="entry">
             <div className="cover">
@@ -477,12 +536,22 @@ export default function Page() {
                     name={name}
                     totals={room.totals}
                     onReplay={canReplay ? () => act("start") : undefined}
+                    replayDisabled={waiting}
+                  />
+                )}
+                {demo && !shown && (
+                  <SeatHint
+                    demo={demo}
+                    room={room}
+                    status={state.demo}
+                    tr={tr}
                   />
                 )}
                 {shown ? (
                   <div className="table-layout">
                     <GameTable
                       room={room}
+                      demo={demo}
                       game={shown}
                       perspective={shownIndex}
                       tr={tr}
@@ -491,7 +560,7 @@ export default function Page() {
                       events={events}
                       talk={room.talk ?? []}
                       onToss={
-                        g && me !== -1
+                        g && me !== -1 && demo?.chat !== "off"
                           ? (to, item) => act("toss", { to, item })
                           : undefined
                       }
@@ -538,17 +607,20 @@ export default function Page() {
                       )}
                       actions={g && actionButtons}
                     />
-                    <ChatPanel
-                      key={room.id}
-                      talk={room.talk ?? []}
-                      name={name}
-                      tr={tr}
-                      onSay={
-                        g && me !== -1
-                          ? (text) => act("say", { text })
-                          : undefined
-                      }
-                    />
+                    {demo?.chat !== "off" && (
+                      <ChatPanel
+                        key={room.id}
+                        talk={room.talk ?? []}
+                        name={name}
+                        tr={tr}
+                        quickOnly={Boolean(demo)}
+                        onSay={
+                          g && me !== -1
+                            ? (text) => act("say", { text })
+                            : undefined
+                        }
+                      />
+                    )}
                   </div>
                 ) : (
                   <div className="felt">
@@ -566,7 +638,13 @@ export default function Page() {
                               <Avatar name={seatedName} />
                               <b>
                                 {seatedName}
-                                {isAI && <span className="ai-badge">AI</span>}
+                                {isAI && (
+                                  <AIBadge
+                                    kind={room.ai[seatedName]}
+                                    demo={demo}
+                                    tr={tr}
+                                  />
+                                )}
                               </b>
                               {!online &&
                                 (isAI
@@ -575,6 +653,7 @@ export default function Page() {
                               {isAI && room.owner === name && (
                                 <button
                                   className="ai-remove"
+                                  disabled={state.demo?.seating}
                                   title={tr(
                                     "Remove this AI player",
                                     "移除这个 AI",
@@ -593,24 +672,37 @@ export default function Page() {
                             </>
                           ) : (
                             <div className="seat-open">
-                              {button(tr("Sit here", "入座"), () =>
-                                act("seat", { seat: index }),
-                              )}
+                              {!demo &&
+                                button(tr("Sit here", "入座"), () =>
+                                  act("seat", { seat: index }),
+                                )}
                               {/* Only the owner fills a free seat with an AI
                                   player, and only with a kind the server has
                                   set up. */}
                               {room.owner === name && (
-                                <div className="ai-adds">
+                                <div
+                                  className={"ai-adds" + (demo ? " demo" : "")}
+                                >
                                   {(state.aiKinds ?? []).map((kind) => (
                                     <button
                                       key={kind}
                                       className="ai-add"
                                       title={tr(...AI_PLAYERS[kind].hint)}
+                                      disabled={
+                                        demo &&
+                                        (state.demo.seating ||
+                                          (kind === "agent" &&
+                                            agentsFull(demo, room)))
+                                      }
                                       onClick={() =>
                                         act("addAI", { seat: index, kind })
                                       }
                                     >
-                                      {tr(...AI_PLAYERS[kind].add)}
+                                      {tr(
+                                        ...(demo
+                                          ? DEMO_ADD[kind]
+                                          : AI_PLAYERS[kind].add),
+                                      )}
                                     </button>
                                   ))}
                                 </div>
@@ -675,16 +767,20 @@ export default function Page() {
                       (!room.last || !canReplay) && (
                         <button
                           className="primary"
-                          disabled={room.seats.filter(Boolean).length < 2}
+                          disabled={
+                            room.seats.filter(Boolean).length < 2 || waiting
+                          }
                           onClick={() => act("start")}
                         >
                           {tr("Start game", "开局")}
                         </button>
                       )}
                     {!g &&
+                      !demo &&
                       seated &&
                       button(tr("Give up seat", "让座"), () => act("stand"))}
                     {(!g || me === -1) &&
+                      !demo &&
                       button(tr("Leave room", "离开房间"), () => act("leave"))}
                   </div>
                 </div>

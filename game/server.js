@@ -20,6 +20,12 @@ import { playerView } from "./lib/player-view.js";
 import { roundRecord } from "./lib/round-record.js";
 import { createAISeats, people, readAICommands } from "./lib/ai-seats.js";
 import { ActionReceipts, validActionId } from "./lib/action-receipts.js";
+import {
+  createDemo,
+  demoCommands,
+  demoSeatEnvironment,
+  readDemo,
+} from "./lib/demo.js";
 
 function number(key, max) {
   const v = process.env[key];
@@ -31,12 +37,22 @@ const port = number("PORT", 65535),
   claim = number("CLAIM_SECONDS", 86400);
 for (const k of ["DEBUG", "SECURE_COOKIE"])
   if (!["0", "1"].includes(process.env[k])) throw Error("Invalid " + k);
-if ((process.env.JWT_SECRET || "").length < 32)
-  throw Error("Invalid JWT_SECRET");
+// The settings of a hosted demo, or null (see `lib/demo.js`). Its sessions end
+// with the process, so it can make its own signing secret.
+const demoConfig = readDemo(process.env);
+const jwtSecret =
+  process.env.JWT_SECRET || (demoConfig ? randomUUID() + randomUUID() : "");
+if (jwtSecret.length < 32) throw Error("Invalid JWT_SECRET");
 // AI players are optional: without a command no kind is offered.
-const aiCommands = readAICommands(process.env),
-  aiLimit = process.env.AI_SEATS_MAX ? number("AI_SEATS_MAX", 1000) : 12;
-const secret = new TextEncoder().encode(process.env.JWT_SECRET);
+const aiCommands = demoConfig
+    ? demoCommands(demoConfig, process.env)
+    : readAICommands(process.env),
+  aiLimit = demoConfig
+    ? 3 * demoConfig.maxTables
+    : process.env.AI_SEATS_MAX
+      ? number("AI_SEATS_MAX", 1000)
+      : 12;
+const secret = new TextEncoder().encode(jwtSecret);
 // Proxy mode only listens on loopback. NGINX terminates TLS and overwrites
 // X-Real-IP, so browser-supplied forwarding headers cannot set rate-limit keys.
 const publicOrigin = process.env.PUBLIC_ORIGIN || "";
@@ -60,11 +76,15 @@ const dataDir = resolve(process.env.MAHJONG_DATA_DIR || ".data");
 const usersFile = resolve(dataDir, "users.json");
 const roomsFile = resolve(dataDir, "rooms.json");
 const gamesDir = resolve(dataDir, "games");
-mkdirSync(gamesDir, { recursive: true });
+// A demo reads and writes nothing here: guests and rounds stay in memory.
+if (!demoConfig) mkdirSync(gamesDir, { recursive: true });
 function load(path, fallback) {
-  return existsSync(path) ? JSON.parse(readFileSync(path, "utf8")) : fallback;
+  return !demoConfig && existsSync(path)
+    ? JSON.parse(readFileSync(path, "utf8"))
+    : fallback;
 }
 function save(path, data) {
+  if (demoConfig) return;
   writeFileSync(path + ".tmp", JSON.stringify(data), { mode: 0o600 });
   renameSync(path + ".tmp", path);
 }
@@ -72,7 +92,7 @@ const users = new Map(Object.entries(load(usersFile, {}))),
   rooms = load(roomsFile, []),
   sockets = new Map();
 const receipts = new ActionReceipts();
-const records = readdirSync(gamesDir)
+const records = (demoConfig ? [] : readdirSync(gamesDir))
   .filter((f) => f.endsWith(".json"))
   .map((f) => {
     const { game, record } = load(resolve(gamesDir, f));
@@ -120,7 +140,7 @@ function archive(r) {
     record,
     game: g,
   });
-  records.unshift(record);
+  if (!demoConfig) records.unshift(record);
   r.last = record;
   // The room's running totals, by player name, over every finished round.
   // A round still starts every player at 0 (RULES.zh.md, "初始分数"); the
@@ -192,7 +212,26 @@ function talk(r, n, line) {
     { sequence: r.talkSequence, from: n, ...line },
   ].slice(-TALK_KEPT);
 }
+/** Open a room with a free number. Its owner takes the first seat. */
+function createRoom(owner) {
+  const used = new Set(rooms.map((x) => x.id)),
+    free = Array.from({ length: 9000 }, (_, i) => 1000 + i).filter(
+      (id) => !used.has(id),
+    );
+  check(free.length, "noIds");
+  const room = {
+    id: free[randomInt(free.length)],
+    created: Date.now(),
+    owner,
+    members: [owner],
+    seats: [owner, null, null, null],
+    game: null,
+  };
+  rooms.push(room);
+  return room;
+}
 function command(n, m) {
+  demo?.check(m);
   const r = own(n);
   let receiptGame, receiptDecision;
   switch (m.action) {
@@ -219,23 +258,10 @@ function command(n, m) {
       );
       talk(r, n, { kind: "toss", item: m.item, to: m.to });
       break;
-    case "create": {
+    case "create":
       check(!r);
-      const used = new Set(rooms.map((x) => x.id)),
-        free = Array.from({ length: 9000 }, (_, i) => 1000 + i).filter(
-          (id) => !used.has(id),
-        );
-      check(free.length, "noIds");
-      rooms.push({
-        id: free[randomInt(free.length)],
-        created: Date.now(),
-        owner: n,
-        members: [n],
-        seats: [n, null, null, null],
-        game: null,
-      });
+      createRoom(n);
       break;
-    }
     case "join": {
       const dest = rooms.find((x) => x.id === m.id);
       check(!r && dest && !dest.game);
@@ -258,11 +284,13 @@ function command(n, m) {
           ai.kinds.includes(m.kind) &&
           ai.hasRoom(),
       );
-      ai.add(r, m.seat, m.kind);
+      if (demo) demo.addAI(n, m.seat, m.kind);
+      else ai.add(r, m.seat, m.kind);
       break;
     case "removeAI":
       check(r && !r.game && r.owner === n && Object.hasOwn(r.ai ?? {}, m.name));
-      ai.remove(r, m.name);
+      if (demo) demo.removeAI(n, m.name);
+      else ai.remove(r, m.name);
       break;
     case "seat":
       check(
@@ -292,6 +320,8 @@ function command(n, m) {
             ).seat
           : m.dealer;
       const dealer = occupied.findIndex(({ seat }) => seat === dealerSeat);
+      check(dealer !== -1);
+      demo?.startHand(r);
       r.game = battle.deal(
         occupied.map(({ name }) => name),
         dealer,
@@ -334,6 +364,7 @@ function command(n, m) {
       });
     }
   }
+  demo?.touch(n, m.action);
   persist();
   if (receiptDecision) {
     const receipt = receipts.remember(receiptGame, receiptDecision);
@@ -354,7 +385,9 @@ function snapshot(n) {
     name: n,
     // The kinds of AI player an owner may add; empty when none is set up.
     aiKinds: ai.kinds,
-    rooms: rooms.map(summary),
+    // A guest of the demo sees no table but their own.
+    ...(demo && { demo: demo.status(n) }),
+    rooms: (demo ? rooms.filter((x) => x === r) : rooms).map(summary),
     records: records
       .filter((x) => x.players.includes(n))
       .sort((a, b) => b.start - a.start || b.end - a.end || a.id - b.id),
@@ -392,17 +425,22 @@ function broadcast() {
   for (const n of sockets.keys()) send(n, snapshot(n));
 }
 async function identity(req) {
-  const token = (req.headers.cookie || "")
-    .split(";")
-    .map((x) => x.trim())
-    .find((x) => x.startsWith("session="))
-    ?.slice(8);
+  const token =
+    demo?.token(req) ??
+    (req.headers.cookie || "")
+      .split(";")
+      .map((x) => x.trim())
+      .find((x) => x.startsWith("session="))
+      ?.slice(8);
   try {
     const { payload } = await jwtVerify(token, secret, {
       algorithms: ["HS256"],
     });
-    // An account, or an AI player that this server started.
-    const version = users.get(payload.sub)?.version ?? ai.version(payload.sub);
+    // An account, an AI player that this server started, or a demo's guest.
+    const version =
+      users.get(payload.sub)?.version ??
+      ai.version(payload.sub) ??
+      demo?.version(payload.sub);
     if (version === payload.v) return payload.sub;
   } catch {}
 }
@@ -424,7 +462,14 @@ const ai = createAISeats({
   url: `http://127.0.0.1:${port}${basePath}`,
   token: sessionToken,
   spawn,
+  ...(demoConfig && {
+    environment: demoSeatEnvironment,
+    onStopped: (name) => demo.seatStopped(name),
+  }),
 });
+const demo =
+  demoConfig &&
+  createDemo({ config: demoConfig, rooms, sockets, ai, createRoom, broadcast });
 /** AI players leave a room that no person has visited for this long. */
 const AI_IDLE_MS = 10 * 60 * 1000;
 const cookieAttributes = `Path=${cookiePath}; HttpOnly; SameSite=Strict${secureCookie ? "; Secure" : ""}`;
@@ -462,6 +507,9 @@ async function handler(req, res, pathname) {
 function originOK(req) {
   const origin = req.headers.origin;
   if (!origin) return true;
+  // The host's proxy ends TLS, so a demo cannot know its own scheme. Its
+  // tokens are never sent by the browser on its own, as a cookie would be.
+  if (demo) return URL.parse(origin)?.host === req.headers.host;
   return (
     origin ===
     (publicOrigin || `${secureCookie ? "https" : "http"}://${req.headers.host}`)
@@ -473,10 +521,12 @@ const server = http.createServer(
     res.setHeader("X-Content-Type-Options", "nosniff");
     res.setHeader(
       "Content-Security-Policy",
-      "frame-ancestors 'none'; object-src 'none'; base-uri 'none'",
+      `frame-ancestors ${demo ? ["'self'", ...demoConfig.frameAncestors].join(" ") : "'none'"}; object-src 'none'; base-uri 'none'`,
     );
     res.setHeader("Referrer-Policy", "same-origin");
     const pathname = req.url.split("?")[0];
+    if (demo && ["/healthz", basePath + "/healthz"].includes(pathname))
+      return res.end("ok");
     if (basePath && pathname === basePath)
       return res.writeHead(308, { Location: basePath + "/" }).end();
     if (!pathname.startsWith(basePath + "/")) return res.writeHead(404).end();
@@ -494,7 +544,22 @@ const server = http.createServer(
         return res.end(JSON.stringify({ receipt: receipts.lookup(n, id) }));
       }
       if (path === "/auth/me" && req.method === "GET")
-        return res.end(JSON.stringify({ name: n || null }));
+        return res.end(
+          JSON.stringify({ name: n || null, ...(demo && { demo: demo.page }) }),
+        );
+      if (demo) {
+        // No accounts: the only other route seats a guest at a new table.
+        check(path === "/auth/guest", "demoNoAccounts");
+        check(
+          req.method === "POST" &&
+            req.headers["content-type"]?.startsWith("application/json"),
+          "invalidRequest",
+        );
+        check(originOK(req), "originMismatch");
+        const name = demo.enter(req, n);
+        const token = await sessionToken(name, demo.version(name));
+        return res.end(JSON.stringify({ name, token }));
+      }
       check(
         req.method === "POST" &&
           req.headers["content-type"]?.startsWith("application/json"),
@@ -585,12 +650,19 @@ const server = http.createServer(
         ["unavailable", 400],
         ["originMismatch", 403],
         ["rateLimit", 429],
+        ["demoNoAccounts", 403],
+        ["demoVisitorLimit", 429],
+        ["demoBusy", 503],
       ]).get(e.message);
       if (!status)
         console.error("Authentication failed", { code: e.code ?? e.name });
       res.statusCode = status ?? 500;
       res.end(
-        JSON.stringify({ error: status ? e.message : "authUnavailable" }),
+        JSON.stringify(
+          demo?.error(e.message) ?? {
+            error: status ? e.message : "authUnavailable",
+          },
+        ),
       );
     } finally {
       if (admitted) authInFlight--;
@@ -606,7 +678,10 @@ server.on("upgrade", async (req, socket, head) => {
     return;
   }
   wss.handleUpgrade(req, socket, head, (ws) => {
-    if (sockets.has(n)) {
+    if (demo?.version(n)) {
+      // A reload can arrive before the old connection is seen to be gone.
+      sockets.get(n)?.close(4001, "duplicate");
+    } else if (sockets.has(n)) {
       ws.close(4001, "duplicate");
       return;
     }
@@ -631,11 +706,12 @@ server.on("upgrade", async (req, socket, head) => {
         send(n, {
           type: "error",
           error: e.message === "noIds" ? "noIds" : "invalidMove",
+          ...demo?.error(e.message),
         });
       }
     });
     ws.on("close", () => {
-      sockets.delete(n);
+      if (sockets.get(n) === ws) sockets.delete(n);
       broadcast();
     });
     broadcast();
@@ -681,6 +757,7 @@ setInterval(() => {
       broadcast();
     }
 }, 250);
+if (demo) setInterval(() => demo.sweep(), 1000);
 server.listen(port, listenHost, () => {
   console.log(
     `Mahjong listening on ${port} at ${basePath || ""}/${publicOrigin ? " for " + publicOrigin : ""}`,

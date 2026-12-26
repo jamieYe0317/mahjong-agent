@@ -22,7 +22,7 @@ const FULL = { music: 0.45, effects: 1, voice: 1.6 };
 const DEFAULTS = { music: 0.6, effects: 0.8, voice: 0.8 };
 /** Where the browser remembers the slider positions. */
 const STORAGE_KEY = "volumes";
-/** How many quick lines the chat panel has (QUICK_LINES in table-social.jsx). */
+/** How many quick lines the chat panel has (see lib/quick-lines.js). */
 const QUICK_LINE_COUNT = 6;
 /**
  * The spoken clips: the 27 tiles, the calls, then the quick lines of the chat

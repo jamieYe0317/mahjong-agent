@@ -85,6 +85,13 @@ def main() -> int:
         default=2.0,
         help="US dollars all room agents on this machine may spend in a day",
     )
+    parser.add_argument(
+        "--spend-ledger",
+        type=Path,
+        help="for a hosted demo: a folder in which all LLM seats share the daily "
+        "budget call by call. The seat then keeps no logs, and it stops when it "
+        "may not call the model, so that the server can seat a rule-based bot",
+    )
     parser.add_argument("--logs", type=Path, default=Path(".data") / "decisions")
     parser.add_argument("--quiet", action="store_true", help="no table talk")
     parser.add_argument(
@@ -100,6 +107,8 @@ def main() -> int:
         help="include this seat's concealed tiles in model-written chat replies",
     )
     args = parser.parse_args()
+    if args.spend_ledger and args.decider != "LLM":
+        parser.error("--spend-ledger is for an LLM seat")
 
     # The server starts this program from its own folder. The settings, the
     # logs and the budget files belong to this workspace.
@@ -108,11 +117,26 @@ def main() -> int:
         seat = read_seat(dict(os.environ))
         name = seat["NAME"]
         setup = control = budget = None
+        seat_class = RoomSeat
         if args.decider == "LLM" or args.chat == "llm":
             config = load_config()
             if args.chat != "env":
                 config = dataclasses.replace(config, chat=args.chat)
-            setup, own_error = llm_setup(config), config.strength_own_error
+            if args.spend_ledger:
+                from mahjong_harness.spend_ledger import (
+                    DemoSeat,
+                    LedgerRunControl,
+                    SpendLedger,
+                )
+
+                seat_class = DemoSeat
+                control = LedgerRunControl(
+                    config.game_budget_usd,
+                    config.batch_budget_usd,
+                    SpendLedger(args.spend_ledger, args.daily_budget),
+                )
+            setup = llm_setup(config, control=control)
+            own_error = config.strength_own_error
             control = setup.control
             if args.decider == "LLM":
                 inner = setup.make_decider(strength="top")
@@ -121,11 +145,12 @@ def main() -> int:
                     BotDecider(make_bot(args.decider), random.Random()),
                     0.0,
                 )
-            budget = DailyBudget(
-                Path(".data") / "room_agents",
-                args.daily_budget,
-                key=f"{name}-{os.getpid()}",
-            )
+            if not args.spend_ledger:
+                budget = DailyBudget(
+                    Path(".data") / "room_agents",
+                    args.daily_budget,
+                    key=f"{name}-{os.getpid()}",
+                )
         else:
             inner, own_error = BotDecider(make_bot(args.decider), random.Random()), 0.0
             if args.chat == "off":
@@ -133,8 +158,9 @@ def main() -> int:
         adaptive = AdaptiveStrength() if args.strength == "adaptive" else None
         tier = ADAPTIVE_START if adaptive else args.strength
         switch = StrengthDecider(inner, tier, random.Random(), own_error)
-        client = RoomSeat(
-            Harness(switch, log=DecisionLog(args.logs), control=control),
+        log = None if args.spend_ledger else DecisionLog(args.logs)
+        client = seat_class(
+            Harness(switch, log=log, control=control),
             name,
             room_id=int(seat["ROOM"]),
             seat=int(seat["SEAT"]),

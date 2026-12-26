@@ -7,6 +7,7 @@ const VOLUME_LABELS = {
   effects: ["Effects", "音效"],
   voice: ["Calls", "口播"],
 };
+/** The menu under the player's name. A demo passes no `password` or `logout`. */
 export function Account({ name, tr, language, password, logout }) {
   const [open, O] = useState(false),
     [sub, S] = useState(false),
@@ -57,14 +58,16 @@ export function Account({ name, tr, language, password, logout }) {
       </button>
       {open && (
         <div className="dropdown">
-          <button
-            onClick={() => {
-              close();
-              password();
-            }}
-          >
-            {tr("Change password", "修改密码")}
-          </button>
+          {password && (
+            <button
+              onClick={() => {
+                close();
+                password();
+              }}
+            >
+              {tr("Change password", "修改密码")}
+            </button>
+          )}
           <div onMouseEnter={() => S(true)} onMouseLeave={() => S(false)}>
             <button aria-expanded={sub} onClick={() => S(true)}>
               {tr("Language", "语言")} ›
@@ -128,14 +131,16 @@ export function Account({ name, tr, language, password, logout }) {
               )
             </small>
           </fieldset>
-          <button
-            onClick={() => {
-              close();
-              logout();
-            }}
-          >
-            {tr("Sign out", "退出登录")}
-          </button>
+          {logout && (
+            <button
+              onClick={() => {
+                close();
+                logout();
+              }}
+            >
+              {tr("Sign out", "退出登录")}
+            </button>
+          )}
         </div>
       )}
     </div>
