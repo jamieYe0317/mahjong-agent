@@ -231,7 +231,7 @@ function createRoom(owner) {
   return room;
 }
 function command(n, m) {
-  demo?.check(m);
+  demo?.check(m, n);
   const r = own(n);
   let receiptGame, receiptDecision;
   switch (m.action) {

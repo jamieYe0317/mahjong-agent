@@ -11,7 +11,12 @@ import {
 import { once } from "node:events";
 import { resolve } from "node:path";
 import { WebSocket } from "ws";
-import { clientAddress, createDemo, readDemo } from "../lib/demo.js";
+import {
+  clientAddress,
+  createDemo,
+  demoCommands,
+  readDemo,
+} from "../lib/demo.js";
 import { simpleMove } from "../../eval/benchmark-seat.mjs";
 
 const AGENT = {
@@ -56,12 +61,14 @@ test("the settings are read, checked and off by default", () => {
     idleMs: 300_000,
     proxyHops: 1,
     chat: "quick",
+    agentChat: "off",
     frameAncestors: [],
     agentMissing: Object.keys(AGENT),
   });
   for (const wrong of [
     { DEMO_ONLY: "yes" },
     { DEMO_ONLY: "1", DEMO_CHAT: "free" },
+    { DEMO_ONLY: "1", DEMO_AGENT_CHAT: "loud" },
     { DEMO_ONLY: "1", DEMO_AGENT_SEATS: "4" },
     { DEMO_ONLY: "1", DEMO_AGENT_SEATS_MAX: "4" },
     { DEMO_ONLY: "1", DEMO_AGENT_SEATS: "3", DEMO_AGENT_SEATS_MAX: "2" },
@@ -559,6 +566,45 @@ test("guests play at private tables, with a token and no cookie", async () => {
   // Nothing about the guests was written: only the day's count of hands.
   expect(existsSync(s.cwd + "/.data")).toBe(false);
   expect(readdirSync(s.cwd + "/state")).toEqual([`hands-${today()}.json`]);
+}, 60000);
+
+test("the LLM seats talk as DEMO_AGENT_CHAT says, and never when chat is off", () => {
+  const chat = (settings) =>
+    demoCommands(readDemo({ DEMO_ONLY: "1", ...settings }), {})
+      .get("agent")
+      .join(" ")
+      .match(/--chat (\w+) /)[1];
+  expect(chat({})).toBe("off");
+  expect(chat({ DEMO_AGENT_CHAT: "llm" })).toBe("llm");
+  expect(chat({ DEMO_AGENT_CHAT: "fixed", DEMO_CHAT: "open" })).toBe("fixed");
+  expect(chat({ DEMO_AGENT_CHAT: "llm", DEMO_CHAT: "off" })).toBe("off");
+});
+
+test("an AI seat says its own lines, and with open chat a guest does too", async () => {
+  const line = { action: "say", text: "莫慌，我在想" };
+  // Quick chat: the guest keeps to the built-in lines, the AI seats do not.
+  const quick = await serve({ AI_TEST_SEND: JSON.stringify(line) });
+  const a = await quick.visit();
+  await until(() => seated(a) && a.state.room.talk?.length);
+  expect(a.state.room.talk[0].text).toBe(line.text);
+  expect(a.state.room.talk[0].from).not.toBe(a.name);
+  expect(readdirSync(quick.cwd).filter((x) => x.endsWith(".error"))).toEqual(
+    [],
+  );
+  a.send({ action: "say", text: "A line of my own" });
+  await until(() => a.errors.length);
+  expect(a.errors[0].error).toBe("demoQuickOnly");
+
+  const open = await serve({ DEMO_CHAT: "open" });
+  const b = await open.visit();
+  await until(() => seated(b));
+  expect((await (await fetch(open.url + "/auth/me")).json()).demo.chat).toBe(
+    "open",
+  );
+  b.send({ action: "say", text: "A line of my own" });
+  await until(() => b.state.room.talk?.length);
+  expect(b.state.room.talk.map((x) => x.text)).toEqual(["A line of my own"]);
+  expect(b.errors).toEqual([]);
 }, 60000);
 
 test("the limits answer over HTTP, by the address of the trusted proxy", async () => {

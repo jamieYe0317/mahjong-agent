@@ -173,7 +173,8 @@ def main() -> int:
             else make_talk(
                 name,
                 setup,
-                logs=Path(".data") / "chat",
+                # A demo (`--spend-ledger`) writes nothing but its two counts.
+                logs=None if args.spend_ledger else Path(".data") / "chat",
                 chat_agent_can_see_hand=args.chat_agent_can_see_hand,
             ),
             # The server shows this output in its own log: write each line at

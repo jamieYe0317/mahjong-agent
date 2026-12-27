@@ -2,7 +2,7 @@
  * Lines a player can say with one tap, in English and Chinese. Each one is
  * also spoken: line number i has the clip `line-i` (see tools/make-voice.sh,
  * which repeats the Chinese lines in this order). A hosted demo accepts no
- * other text (see `demo.js`).
+ * other text from a guest unless `DEMO_CHAT=open` (see `demo.js`).
  */
 export const QUICK_LINES = [
   ["Hurry up!", "搞快点嘛！"],

@@ -150,7 +150,8 @@ Ebony** on open seats, and start playing.
 `DEMO_ONLY=1` turns the game server into a public demo. There are no accounts:
 opening the page seats a visitor as "Guest 1234" at a private table with three
 AI seats. Nobody can see or join another table, nothing about a visitor is
-written to disk, and only the built-in quick lines can be sent. The page works
+written to disk, and only the built-in quick lines can be sent (unless
+`DEMO_CHAT=open`). The page works
 inside an `<iframe>` on another site and needs no cookies (a `sandbox` attribute
 must include `allow-scripts allow-same-origin allow-popups`). Without the
 variable, the server is the full game.
@@ -174,7 +175,8 @@ docker run --init -p 3000:3000 --env-file demo.env -e DEMO_TRUSTED_PROXY_HOPS=0 
 | `DEMO_DAILY_BUDGET_USD`                                                                                                    | `1`                  | What all LLM seats together may spend in a UTC day.                                                                                   |
 | `DEMO_TABLE_IDLE_MINUTES`                                                                                                  | `5`                  | A table without a move for this long is closed and its AI processes are stopped.                                                      |
 | `DEMO_TRUSTED_PROXY_HOPS`                                                                                                  | `1`                  | Proxies in front of the server that append to `X-Forwarded-For`. `0` ignores the header. A wrong number breaks the limit per visitor. |
-| `DEMO_CHAT`                                                                                                                | `quick`              | `quick`: only the built-in lines. `off`: no chat.                                                                                     |
+| `DEMO_CHAT`                                                                                                                | `quick`              | `quick`: a guest sends only the built-in lines. `open`: a guest can type a line. `off`: no chat.                                      |
+| `DEMO_AGENT_CHAT`                                                                                                          | `off`                | What the LLM seats say: `off`, `fixed` (sentences that cost nothing) or `llm` (the model writes them).                                |
 | `DEMO_FRAME_ANCESTORS`                                                                                                     | empty                | Origins, separated by spaces, that may show the game in a frame.                                                                      |
 | `DEMO_STATE_DIR`                                                                                                           | a temp folder        | Holds two numbers per day: the hands dealt and the dollars spent.                                                                     |
 | `OPENAI_API_KEY`                                                                                                           | empty                | **Secret.** Goes only to the processes of the LLM seats.                                                                              |
@@ -201,6 +203,11 @@ hand, and the page says that the AI agent is resting.
 - **Run exactly one instance.** Tables, guests and the limit per visitor live in
   the memory of one process. Several instances would each allow the full limits,
   and a visitor could reach the wrong one.
+- **Chat is the open part.** With `DEMO_CHAT=open` and `DEMO_AGENT_CHAT=llm` a
+  stranger's text reaches the model, and what the model answers is shown on
+  your page. A line is one short sentence at most, a seat spends at most
+  `CHAT_HAND_BUDGET_USD` (0.05) on talk in a hand, and all of it counts towards
+  `GAME_BUDGET_USD` and `DEMO_DAILY_BUDGET_USD`. Nothing that is said is saved.
 - **The hard stop is the spending limit at the API provider.** Use a key of its
   own for the demo, with a low limit there. The daily budget here is an estimate
   from token counts, and it starts again from zero when the host throws away the

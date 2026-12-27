@@ -82,7 +82,11 @@ export function readDemo(env) {
   const decimal = (key, fallback) =>
     read(key, fallback, /^\d{1,6}(\.\d+)?$/, (value) => value > 0);
   const chat = env.DEMO_CHAT || "quick";
-  if (!["quick", "off"].includes(chat)) throw Error("Invalid DEMO_CHAT");
+  if (!["quick", "open", "off"].includes(chat))
+    throw Error("Invalid DEMO_CHAT");
+  const agentChat = env.DEMO_AGENT_CHAT || "off";
+  if (!["off", "fixed", "llm"].includes(agentChat))
+    throw Error("Invalid DEMO_AGENT_CHAT");
   const frameAncestors = (env.DEMO_FRAME_ANCESTORS ?? "")
     .split(/\s+/)
     .filter(Boolean);
@@ -107,6 +111,8 @@ export function readDemo(env) {
     idleMs: decimal("DEMO_TABLE_IDLE_MINUTES", "5") * 60_000,
     proxyHops: read("DEMO_TRUSTED_PROXY_HOPS", "1", /^\d$/),
     chat,
+    // What the LLM seats say: nothing, fixed sentences, or lines of the model.
+    agentChat,
     frameAncestors,
     stateDir: resolve(env.DEMO_STATE_DIR || resolve(tmpdir(), "mahjong-demo")),
     // Without all of these the LLM seat stays a rule bot.
@@ -120,10 +126,12 @@ export function demoCommands(config, env) {
     AI_EBONY_COMMAND: env.AI_EBONY_COMMAND || COMMANDS.AI_EBONY_COMMAND,
     AI_AGENT_COMMAND: env.AI_AGENT_COMMAND || COMMANDS.AI_AGENT_COMMAND,
   });
-  // The LLM seats do not talk, and all of them share one limit for a day.
+  // What the LLM seats say (nothing when chat is off), and the one limit for
+  // a day that all of them share. Lines of the model count towards it.
+  const talk = config.chat === "off" ? "off" : config.agentChat;
   commands
     .get("agent")
-    .push("--chat", "off", "--daily-budget", String(config.dailyBudget));
+    .push("--chat", talk, "--daily-budget", String(config.dailyBudget));
   commands.get("agent").push("--spend-ledger", config.stateDir);
   if (!config.agentSeatsMax) commands.delete("agent");
   return commands;
@@ -355,16 +363,23 @@ export function createDemo({
     /** Return the guest of this request, or seat a new one. */
     enter: (req, name) =>
       guests.has(name) ? name : open(clientAddress(req, config.proxyHops)),
-    /** Throw unless a player of the demo may send this command. */
-    check(message) {
+    /**
+     * Throw unless a player of the demo may send this command. With `quick`
+     * a guest can send only the built-in lines; an AI seat says what its
+     * program wrote (see `DEMO_AGENT_CHAT`).
+     */
+    check(message, name) {
       const action = message.action;
+      const isAI = rooms.some((room) => Object.hasOwn(room.ai ?? {}, name));
       if (["create", "join", "leave", "stand", "seat"].includes(action))
         fail("invalidMove");
       if (action === "toss" && config.chat === "off") fail("invalidMove");
       if (
         action === "say" &&
         (config.chat === "off" ||
-          !QUICK_LINES.some((line) => line.includes(message.text)))
+          (config.chat === "quick" &&
+            !isAI &&
+            !QUICK_LINES.some((line) => line.includes(message.text))))
       )
         fail("demoQuickOnly");
     },

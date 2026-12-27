@@ -613,7 +613,7 @@ export default function Page() {
                         talk={room.talk ?? []}
                         name={name}
                         tr={tr}
-                        quickOnly={Boolean(demo)}
+                        quickOnly={demo?.chat === "quick"}
                         onSay={
                           g && me !== -1
                             ? (text) => act("say", { text })
