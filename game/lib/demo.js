@@ -190,10 +190,12 @@ export function createDemo({
   createRoom,
   broadcast,
 }) {
-  // name -> { version, address, room, rested, seatBy, active, online }.
+  // name -> { version, address, room, rested, queue, seatBy, active, online }.
   // `rested` has the AI seats that a rule bot plays in place of the LLM,
-  // `seatBy` is the time until which a hand waits for the seats, `active` the
-  // time of the last move, `online` the last time a connection was seen.
+  // `queue` the changes of seats that wait for their turn (see `change`).
+  // `seatBy` is the time until which a hand waits for the seats, 0 once it has
+  // passed, `active` the time of the last move, `online` the last time a
+  // connection was seen.
   const guests = new Map();
   const attempts = new Map();
   let hands = { day: "", total: 0, byAddress: new Map() };
@@ -301,6 +303,7 @@ export function createDemo({
       address,
       room,
       rested: new Set(),
+      queue: [],
       active: now,
       online: now,
     };
@@ -321,9 +324,70 @@ export function createDemo({
   /** The AI seats of a table whose processes are not connected. */
   const absent = (room) =>
     Object.keys(room.ai ?? {}).filter((seat) => !sockets.has(seat));
-  /** True while the next hand has to wait for an AI seat. */
+  /**
+   * True while an AI player is sitting down. When its time has passed, this
+   * stays true until `sweep` has dealt with the seat.
+   */
   const seating = ({ room, seatBy }) =>
-    !room.game && Date.now() < seatBy && absent(room).length > 0;
+    !room.game && seatBy > 0 && absent(room).length > 0;
+  /**
+   * Ask for a seat to be played by this kind of AI player, or by nobody (null).
+   *
+   * The changes of a table are made one after another, in the order in which
+   * they were asked for: nobody can make the server start processes faster than
+   * they come up. A seat has at most one change in the queue. A new request for
+   * the seat takes the old one out and goes to the end, or, when the seat
+   * already is as wanted, nowhere. So removing a player that has not started
+   * yet only takes it out of the queue.
+   */
+  function change(guest, seat, kind) {
+    const { room } = guest;
+    guest.queue = guest.queue.filter((x) => x.seat !== seat);
+    if (kind !== (room.ai[room.seats[seat]] ?? null))
+      guest.queue.push({ seat, kind });
+    advance(guest);
+  }
+  /**
+   * Make the changes whose turn it is; nothing starts without the visitor.
+   * Returns true when there were any.
+   */
+  function advance(guest) {
+    const { room, queue } = guest;
+    const before = queue.length;
+    while (queue.length && sockets.has(room.owner) && !seating(guest)) {
+      const { seat, kind } = queue.shift();
+      const player = room.seats[seat];
+      if (player) {
+        ai.remove(room, player);
+        disconnect(player);
+      }
+      if (kind) add(guest, seat, kind);
+    }
+    return queue.length < before;
+  }
+  /**
+   * What happens at the seats of a table, by seat number:
+   * - `{ state: "sitting", kind }`: this player is sitting down now.
+   * - `{ state: "queued", kind, place }`: this player comes later, and `place`
+   *   1 is the next change. Someone else may still have the seat.
+   * - `{ state: "leaving", kind, place }`: the player in the seat goes later.
+   */
+  function changes(guest) {
+    const { room, queue } = guest;
+    const seats = {};
+    queue.forEach(({ seat, kind }, i) => {
+      seats[seat] = kind
+        ? { state: "queued", kind, place: i + 1 }
+        : { state: "leaving", kind: room.ai[room.seats[seat]], place: i + 1 };
+    });
+    if (seating(guest))
+      for (const name of absent(room))
+        seats[room.seats.indexOf(name)] = {
+          state: "sitting",
+          kind: room.ai[name],
+        };
+    return seats;
+  }
   /** Give one LLM seat, also in the middle of a hand, to a rule bot. */
   function rest(room, seat) {
     disconnect(seat);
@@ -357,7 +421,9 @@ export function createDemo({
         resting: Object.keys(guest?.room.ai ?? {}).some((seat) =>
           guest.rested.has(seat),
         ),
-        seating: Boolean(guest && seating(guest)),
+        // True while the next hand has to wait for the AI seats.
+        seating: Boolean(guest && (guest.queue.length || seating(guest))),
+        seats: guest ? changes(guest) : {},
       };
     },
     /** Return the guest of this request, or seat a new one. */
@@ -392,32 +458,37 @@ export function createDemo({
       if (guest && !["say", "toss", "addAI", "removeAI"].includes(action))
         guest.active = Date.now();
     },
+    /** True when this guest's table has a change of this seat in its queue. */
+    queued: (name, seat) =>
+      Boolean(guests.get(name)?.queue.some((x) => x.seat === seat)),
     /**
      * Seat an AI player that the owner of a table asked for, or throw. The
-     * server has checked the owner, the seat and the kind. One change has to
-     * be complete before the next, so that nobody can make the server start
-     * processes faster than they come up.
+     * server has checked the owner, the seat and the kind. The seat is free, or
+     * has a change in the queue that this one replaces.
      */
     addAI(name, seat, kind) {
       const guest = guests.get(name);
-      if (seating(guest)) fail("demoSeating");
-      const agents = Object.values(guest.room.ai).filter((x) => x === "agent");
+      const { room, queue } = guest;
+      // An LLM seat counts from the request until its player is gone, so the
+      // order of the changes cannot bring a table above the limit.
+      const agents = [1, 2, 3].filter(
+        (other) =>
+          other !== seat &&
+          (room.ai[room.seats[other]] === "agent" ||
+            queue.some((x) => x.seat === other && x.kind === "agent")),
+      );
       if (kind === "agent" && agents.length >= config.agentSeatsMax)
         fail("demoAgentLimit");
-      add(guest, seat, kind);
+      change(guest, seat, kind);
     },
-    /** Free the seat of an AI player, or throw. */
-    removeAI(name, seat) {
-      const guest = guests.get(name);
-      if (seating(guest)) fail("demoSeating");
-      ai.remove(guest.room, seat);
-      disconnect(seat);
-    },
+    /** Free the seat of an AI player, or call off the one that would come. */
+    removeAI: (name, seat) => change(guests.get(name), seat, null),
     /** Count a hand that is about to be dealt, or throw. */
     startHand(room) {
       const guest = guests.get(room.owner);
       const { address } = guest;
       if (handsLeft(address) <= 0) fail("demoVisitorLimit");
+      if (guest.queue.length) fail("demoSeating");
       if (room.seats.includes(null)) fail("demoSeatsEmpty");
       if (seating(guest)) fail("demoSeating");
       if (!llmReady())
@@ -443,21 +514,28 @@ export function createDemo({
       return true;
     },
     /**
-     * Close every table that nobody has played at for too long, and stop
-     * waiting for AI seats that do not come: a rule bot takes an LLM seat.
+     * Close every table that nobody has played at for too long, stop waiting
+     * for AI seats that do not come (a rule bot takes an LLM seat), and go on
+     * with the changes of seats. They are dropped when the visitor has left;
+     * a reload is no leaving.
      */
     sweep() {
       const now = Date.now();
       let changed = false;
       for (const [name, guest] of guests) {
         if (sockets.has(name)) guest.online = now;
-        if (now - guest.active > config.idleMs) close(name);
-        else if (!guest.room.game && guest.seatBy && now >= guest.seatBy) {
+        else if (now - guest.online >= OWN_LEFT_MS) guest.queue = [];
+        if (now - guest.active > config.idleMs) {
+          close(name);
+          continue;
+        }
+        if (!guest.room.game && guest.seatBy && now >= guest.seatBy) {
           guest.seatBy = 0;
           for (const seat of absent(guest.room))
             if (guest.room.ai[seat] === "agent") rest(guest.room, seat);
           changed = true;
         }
+        if (advance(guest)) changed = true;
       }
       if (changed) broadcast();
     },

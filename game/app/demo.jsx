@@ -99,15 +99,36 @@ export function DemoBar({ demo, room, status, tr }) {
   );
 }
 
+/** What the demo calls the two kinds of AI player. */
+const KIND = {
+  agent: ["AI agent", "AI Agent"],
+  ebony: ["Rule bot", "规则机器人"],
+};
+
 /** Marks an AI player next to its name; a demo also says which kind it is. */
 export function AIBadge({ kind, demo, tr }) {
   if (!demo) return <span className="ai-badge">AI</span>;
   return (
-    <span className="ai-badge ai-kind">
-      {kind === "agent"
-        ? tr("AI agent", "AI Agent")
-        : tr("Rule bot", "规则机器人")}
-    </span>
+    <span className="ai-badge ai-kind">{tr(...KIND[kind])}</span>
+  );
+}
+
+/** What happens at a seat: an entry of `status.seats` (see `lib/demo.js`). */
+export function SeatChange({ change: { state, kind, place }, tr, children }) {
+  const [en, zh] = KIND[kind];
+  const text = {
+    sitting: [`${en} sitting down…`, `${zh} · 正在入座`],
+    queued:
+      place === 1
+        ? [`${en} · next in line`, `${zh} · 下一个入座`]
+        : [`${en} · in line`, `${zh} · 排队中`],
+    leaving: ["Leaving soon", "即将离座"],
+  }[state];
+  return (
+    <div className="seat-change">
+      {tr(...text)}
+      {children}
+    </div>
   );
 }
 
@@ -117,20 +138,38 @@ export const DEMO_ADD = {
   ebony: ["Add rule bot (Ebony)", "添加规则机器人（Ebony）"],
 };
 
-/** True when a table has as many LLM seats as a visitor may give it. */
-export const agentsFull = (demo, room) =>
-  agentCount(room) >= demo.agentSeatsMax;
+/**
+ * True when a table has as many LLM seats as a visitor may give it, with those
+ * that wait in line and without the seat `except`.
+ */
+export const agentsFull = (demo, room, status, except) =>
+  room.seats.filter(
+    (name, seat) =>
+      seat !== except &&
+      (room.ai[name] === "agent" ||
+        (status.seats[seat]?.state === "queued" &&
+          status.seats[seat].kind === "agent")),
+  ).length >= demo.agentSeatsMax;
 
 /** Between hands: what the table still waits for before it can start. */
 export function SeatHint({ demo, room, status, tr }) {
-  const empty = room.seats.includes(null);
+  const coming = Object.values(status.seats).filter(
+    ({ state }) => state !== "leaving",
+  ).length;
+  // The seats that nobody was asked to take yet.
+  const empty = room.seats.some((name, seat) =>
+    status.seats[seat] ? status.seats[seat].state === "leaving" : !name,
+  );
   const most = demo.agentSeatsMax;
   return (
     <p className="seat-hint" role="status">
-      {status.seating
-        ? tr("The other players are sitting down…", "其他玩家正在入座……")
-        : empty && tr(...DEMO_MESSAGES.demoSeatsEmpty)}
-      {empty && most > 0 && agentsFull(demo, room) && (
+      {coming > 0 &&
+        tr(
+          `Waiting for ${coming} ${coming > 1 ? "players" : "player"} to sit down…`,
+          `正在等 ${coming} 位玩家入座……`,
+        )}{" "}
+      {empty && tr(...DEMO_MESSAGES.demoSeatsEmpty)}
+      {empty && most > 0 && agentsFull(demo, room, status) && (
         <>
           {" "}
           {tr(

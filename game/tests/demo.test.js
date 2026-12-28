@@ -178,7 +178,7 @@ function bench(settings = {}, stateDir = folder()) {
   });
 }
 /** What a table's status says when no seat rests and none is awaited. */
-const READY = { resting: false, seating: false };
+const READY = { resting: false, seating: false, seats: {} };
 
 test("each address has its own hands for a day", () => {
   const { demo, enter } = bench({ DEMO_MAX_HANDS_PER_VISITOR_PER_DAY: "2" });
@@ -228,7 +228,7 @@ test("after the day's budget, rule bots play the LLM seats", () => {
   expect(kinds(room)).toEqual(["ebony", "ebony", "ebony"]);
   expect(demo.status(room.owner)).toMatchObject({ resting: true });
   // Another player in the seat is no way around the budget.
-  demo.removeAI(room.owner, room.seats[1]);
+  demo.removeAI(room.owner, 1);
   expect(demo.status(room.owner)).toEqual(READY);
   demo.addAI(room.owner, 1, "agent");
   expect(kinds(room)).toEqual(["ebony", "ebony", "ebony"]);
@@ -243,7 +243,7 @@ test("a table can have 0, 1, 2 or 3 AI agents", () => {
     const { demo, enter, kinds } = bench();
     const room = enter("192.0.2.1");
     const wanted = [1, 2, 3].map((seat) => (seat > agents ? "ebony" : "agent"));
-    for (const seat of [1, 2, 3]) demo.removeAI(room.owner, room.seats[seat]);
+    for (const seat of [1, 2, 3]) demo.removeAI(room.owner, seat);
     wanted.forEach((kind, i) => demo.addAI(room.owner, i + 1, kind));
     expect(kinds(room)).toEqual(wanted);
     demo.startHand(room);
@@ -254,12 +254,12 @@ test("the maximum of AI agents at a table holds", () => {
   const { demo, enter, kinds } = bench({ DEMO_AGENT_SEATS_MAX: "2" });
   const room = enter("192.0.2.1");
   const change = (seat, kind) => {
-    demo.removeAI(room.owner, room.seats[seat]);
+    demo.removeAI(room.owner, seat);
     demo.addAI(room.owner, seat, kind);
   };
   change(3, "agent");
   expect(kinds(room)).toEqual(["agent", "ebony", "agent"]);
-  demo.removeAI(room.owner, room.seats[2]);
+  demo.removeAI(room.owner, 2);
   expect(() => demo.addAI(room.owner, 2, "agent")).toThrow("demoAgentLimit");
   expect(() => demo.startHand(room)).toThrow("demoSeatsEmpty");
   demo.addAI(room.owner, 2, "ebony");
@@ -276,19 +276,25 @@ test("a hand waits for the AI seats, but not forever", () => {
   const { demo, sockets, kinds } = b;
   const room = b.enter("192.0.2.1");
   b.connects = false;
-  demo.removeAI(room.owner, room.seats[2]);
+  demo.removeAI(room.owner, 2);
   demo.addAI(room.owner, 2, "agent");
-  expect(demo.status(room.owner)).toEqual({ ...READY, seating: true });
+  expect(demo.status(room.owner)).toEqual({
+    resting: false,
+    seating: true,
+    seats: { 2: { state: "sitting", kind: "agent" } },
+  });
   expect(() => demo.startHand(room)).toThrow("demoSeating");
-  // One change at a time.
-  expect(() => demo.removeAI(room.owner, room.seats[2])).toThrow("demoSeating");
   const clock = Date.now;
   try {
     // The LLM seat never comes: a rule bot gets its place, and some time.
     Date.now = () => clock() + 31_000;
     demo.sweep();
     expect(kinds(room)).toEqual(["agent", "ebony", "ebony"]);
-    expect(demo.status(room.owner)).toEqual({ resting: true, seating: true });
+    expect(demo.status(room.owner)).toEqual({
+      resting: true,
+      seating: true,
+      seats: { 2: { state: "sitting", kind: "ebony" } },
+    });
     sockets.set(room.seats[2], { terminate() {} });
     expect(demo.status(room.owner)).toEqual({ ...READY, resting: true });
     demo.startHand(room);
@@ -302,13 +308,186 @@ test("a hand waits for the AI seats, but not forever", () => {
   }
 });
 
+/**
+ * A table whose three rule bots sit, and whose next AI players connect only
+ * when the test says so. `starting` has the most that sat down at one time.
+ */
+function slowTable(settings) {
+  const b = bench({ DEMO_AGENT_SEATS: "0", ...settings });
+  const room = b.enter("192.0.2.1");
+  b.connects = false;
+  const absent = () =>
+    Object.keys(room.ai).filter((name) => !b.sockets.has(name));
+  return Object.assign(b, {
+    room,
+    remove: (seat) => b.demo.removeAI(room.owner, seat),
+    add: (seat, kind) => b.demo.addAI(room.owner, seat, kind),
+    seats: () => b.demo.status(room.owner).seats,
+    absent,
+    /** The one player that is sitting down has come up. */
+    arrive() {
+      expect(absent().length).toBe(1);
+      b.sockets.set(absent()[0], { terminate() {} });
+      b.demo.sweep();
+      expect(absent().length).toBeLessThan(2);
+    },
+  });
+}
+
+test("changes of seats wait in line, and one AI player starts at a time", () => {
+  const { demo, room, remove, add, seats, absent, arrive, kinds } = slowTable();
+  for (const seat of [1, 2, 3]) remove(seat);
+  add(3, "agent");
+  add(1, "ebony");
+  add(2, "agent");
+  expect(absent()).toEqual([room.seats[3]]);
+  expect(seats()).toEqual({
+    3: { state: "sitting", kind: "agent" },
+    1: { state: "queued", kind: "ebony", place: 1 },
+    2: { state: "queued", kind: "agent", place: 2 },
+  });
+  expect(() => demo.startHand(room)).toThrow("demoSeating");
+  arrive();
+  expect(absent()).toEqual([room.seats[1]]);
+  expect(room.seats[2]).toBeNull();
+  arrive();
+  expect(seats()).toEqual({ 2: { state: "sitting", kind: "agent" } });
+  expect(() => demo.startHand(room)).toThrow("demoSeating");
+  arrive();
+  expect(kinds(room)).toEqual(["ebony", "agent", "agent"]);
+  expect(demo.status(room.owner)).toEqual(READY);
+  demo.startHand(room);
+});
+
+test("a new request for a seat takes the place of the one in line", () => {
+  const { room, demo, remove, add, seats, arrive, kinds } = slowTable();
+  const [, , second, third] = room.seats;
+  remove(1);
+  add(1, "agent");
+  // Both rule bots stay in their seats until it is their turn.
+  remove(2);
+  remove(3);
+  expect(seats()[2]).toEqual({ state: "leaving", kind: "ebony", place: 1 });
+  expect(demo.queued(room.owner, 2)).toBe(true);
+  expect(demo.queued(room.owner, 1)).toBe(false);
+  add(2, "agent");
+  expect(room.seats.slice(2)).toEqual([second, third]);
+  expect(seats()).toEqual({
+    1: { state: "sitting", kind: "agent" },
+    3: { state: "leaving", kind: "ebony", place: 1 },
+    2: { state: "queued", kind: "agent", place: 2 },
+  });
+  // The seat is wanted as it is: nothing is left to do there.
+  add(3, "ebony");
+  expect(seats()[3]).toBeUndefined();
+  arrive();
+  arrive();
+  expect(kinds(room)).toEqual(["agent", "agent", "ebony"]);
+  expect(room.seats[3]).toBe(third);
+});
+
+test("a player that waits in line can be called off", () => {
+  const { room, demo, remove, add, seats, arrive } = slowTable();
+  remove(1);
+  remove(2);
+  add(1, "agent");
+  add(2, "agent");
+  remove(2);
+  expect(seats()).toEqual({ 1: { state: "sitting", kind: "agent" } });
+  arrive();
+  expect(room.seats[2]).toBeNull();
+  expect(demo.status(room.owner)).toEqual(READY);
+  expect(() => demo.startHand(room)).toThrow("demoSeatsEmpty");
+});
+
+test("AI agents in line count towards the maximum", () => {
+  const { remove, add } = slowTable({ DEMO_AGENT_SEATS_MAX: "2" });
+  for (const seat of [1, 2, 3]) remove(seat);
+  add(1, "agent");
+  add(2, "agent");
+  expect(() => add(3, "agent")).toThrow("demoAgentLimit");
+  // The same seat again is no agent more; one called off makes room.
+  add(2, "agent");
+  remove(2);
+  add(3, "agent");
+  expect(() => add(2, "agent")).toThrow("demoAgentLimit");
+  // An agent that is about to leave still counts until it is gone.
+  remove(1);
+  expect(() => add(2, "agent")).toThrow("demoAgentLimit");
+});
+
+test("the wait for an AI agent begins when it starts, not in line", () => {
+  const { demo, room, remove, add, absent, arrive, kinds } = slowTable();
+  const clock = Date.now;
+  const at = (seconds) => {
+    Date.now = () => clock() + seconds * 1000;
+    demo.sweep();
+  };
+  try {
+    remove(1);
+    remove(2);
+    add(1, "agent");
+    add(2, "agent");
+    at(25);
+    arrive();
+    expect(absent()).toEqual([room.seats[2]]);
+    // 50 seconds after the request, but 25 after the start.
+    at(50);
+    expect(kinds(room)).toEqual(["agent", "agent", "ebony"]);
+    // A request that comes when the time is up starts no second process.
+    Date.now = () => clock() + 56_000;
+    remove(3);
+    add(3, "agent");
+    expect(absent()).toEqual([room.seats[2]]);
+    demo.sweep();
+    expect(kinds(room)).toEqual(["agent", "ebony", "ebony"]);
+    expect(absent()).toEqual([room.seats[2]]);
+    arrive();
+    expect(kinds(room)).toEqual(["agent", "ebony", "agent"]);
+  } finally {
+    Date.now = clock;
+  }
+});
+
+test("when the visitor leaves, the changes in line are dropped", () => {
+  const { demo, room, sockets, remove, add, seats, absent } = slowTable();
+  const clock = Date.now;
+  const owner = sockets.get(room.owner);
+  try {
+    remove(1);
+    remove(2);
+    remove(3);
+    for (const seat of [1, 2, 3]) add(seat, "agent");
+    // A reload: nothing starts meanwhile, and the line is kept.
+    sockets.delete(room.owner);
+    sockets.set(room.seats[1], { terminate() {} });
+    demo.sweep();
+    expect(absent()).toEqual([]);
+    sockets.set(room.owner, owner);
+    demo.sweep();
+    expect(absent()).toEqual([room.seats[2]]);
+    expect(seats()[3].state).toBe("queued");
+    // The visitor stays away.
+    sockets.delete(room.owner);
+    Date.now = () => clock() + 6000;
+    demo.sweep();
+    sockets.set(room.seats[2], { terminate() {} });
+    sockets.set(room.owner, owner);
+    demo.sweep();
+    expect(room.seats[3]).toBeNull();
+    expect(demo.status(room.owner)).toEqual(READY);
+  } finally {
+    Date.now = clock;
+  }
+});
+
 test("changing the seats does not keep an idle table open", () => {
   const { demo, enter, rooms } = bench({ DEMO_TABLE_IDLE_MINUTES: "5" });
   const room = enter("192.0.2.1");
   const clock = Date.now;
   try {
     Date.now = () => clock() + 4 * 60_000;
-    demo.removeAI(room.owner, room.seats[1]);
+    demo.removeAI(room.owner, 1);
     demo.touch(room.owner, "removeAI");
     demo.addAI(room.owner, 1, "agent");
     demo.touch(room.owner, "addAI");
@@ -709,16 +888,34 @@ test("the seats change between hands and leave no process behind", async () => {
   await remove(3);
   await until(() => running() === 2);
   expect(await refused({ action: "start" })).toEqual(["demoSeatsEmpty"]);
-  // A start and a second change that come at once wait for the new player.
+  // A start that comes at once is refused, and a second change waits.
   a.errors.length = 0;
   a.send({ action: "addAI", seat: 3, kind: "agent" });
   a.send({ action: "start" });
   a.send({ action: "removeAI", name: a.state.room.seats[2] });
-  await until(() => a.errors.length === 2 && ready());
-  expect(a.errors.map((e) => e.error)).toEqual(["demoSeating", "demoSeating"]);
+  // An agent for that seat would be one too many; the owner keeps the seat.
+  a.send({ action: "addAI", seat: 2, kind: "agent" });
+  a.send({ action: "removeAI", name: a.name, seat: 0 });
+  await until(() => a.state.demo.seats[2]);
+  expect(a.state.demo.seats[2]).toMatchObject({ state: "leaving" });
+  await until(() => a.errors.length === 3 && a.state.room.seats[2] === null);
+  expect(a.errors.map((e) => e.error)).toEqual([
+    "demoSeating",
+    "demoAgentLimit",
+    "invalidMove",
+  ]);
   expect(a.state.room.game).toBeNull();
-  expect(kinds()).toEqual(["agent", "ebony", "agent"]);
-  await remove(2);
+  expect(kinds()).toEqual(["agent", undefined, "agent"]);
+  // A player in line is called off by the seat, and starts no process.
+  a.send({ action: "removeAI", name: a.state.room.seats[3] });
+  a.send({ action: "addAI", seat: 3, kind: "agent" });
+  a.send({ action: "addAI", seat: 2, kind: "ebony" });
+  a.send({ action: "removeAI", seat: 2 });
+  await until(
+    () => a.state.demo.seats[3]?.state === "sitting" || s.pids().length === 5,
+  );
+  await until(() => !a.state.demo.seating);
+  expect(kinds()).toEqual(["agent", undefined, "agent"]);
   expect(
     await refused({ action: "addAI", seat: 2, kind: "agent" }),
   ).toEqual(["demoAgentLimit"]);
@@ -729,7 +926,7 @@ test("the seats change between hands and leave no process behind", async () => {
   await add(3, "ebony");
   expect(kinds()).toEqual(["ebony", "ebony", "ebony"]);
   await until(() => running() === 3);
-  expect(s.pids().length).toBe(7);
+  expect(s.pids().length).toBe(8);
 
   // Not during a hand.
   a.send({ action: "start" });
@@ -740,13 +937,13 @@ test("the seats change between hands and leave no process behind", async () => {
       { action: "addAI", seat: 1, kind: "agent" },
     ),
   ).toEqual(["invalidMove", "invalidMove"]);
-  expect(s.pids().length).toBe(7);
+  expect(s.pids().length).toBe(8);
 
   // The visitor leaves, the table closes, and nothing of it still runs.
   a.ws.terminate();
   await until(() => running() === 0);
   await Bun.sleep(200);
-  expect(s.pids().length).toBe(7);
+  expect(s.pids().length).toBe(8);
 }, 60000);
 
 test("three LLM seats, and a table closed right after a change", async () => {

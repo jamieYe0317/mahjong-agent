@@ -16,6 +16,7 @@ import {
   AIBadge,
   DemoBar,
   DEMO_ADD,
+  SeatChange,
   SeatHint,
   agentsFull,
   enterDemo,
@@ -631,8 +632,56 @@ export default function Page() {
                       const online = room.members.find(
                         (member) => member.name === seatedName,
                       )?.online;
+                      // What a demo's table is about to do with this seat.
+                      const change = state.demo?.seats[index];
+                      // Only the owner fills a free seat with an AI player,
+                      // and only with a kind the server has set up.
+                      const adds = room.owner === name && (
+                        <div className={"ai-adds" + (demo ? " demo" : "")}>
+                          {(state.aiKinds ?? []).map((kind) => (
+                            <button
+                              key={kind}
+                              className="ai-add"
+                              title={tr(...AI_PLAYERS[kind].hint)}
+                              disabled={
+                                demo &&
+                                kind === "agent" &&
+                                agentsFull(demo, room, state.demo, index)
+                              }
+                              onClick={() =>
+                                act("addAI", { seat: index, kind })
+                              }
+                            >
+                              {tr(
+                                ...(demo
+                                  ? DEMO_ADD[kind]
+                                  : AI_PLAYERS[kind].add),
+                              )}
+                            </button>
+                          ))}
+                        </div>
+                      );
+                      // Calls off a player that waits in line for this seat.
+                      const cancel = room.owner === name && (
+                        <button
+                          className="ai-remove"
+                          title={tr("Cancel", "取消")}
+                          aria-label={tr(
+                            "Cancel the player for seat " + (index + 1),
+                            `取消 ${index + 1} 号座位的玩家`,
+                          )}
+                          onClick={() => act("removeAI", { seat: index })}
+                        >
+                          ×
+                        </button>
+                      );
                       return (
-                        <div className={"seat s" + index} key={index}>
+                        <div
+                          className={
+                            "seat s" + index + (change ? " " + change.state : "")
+                          }
+                          key={index}
+                        >
                           {seatedName ? (
                             <>
                               <Avatar name={seatedName} />
@@ -646,14 +695,20 @@ export default function Page() {
                                   />
                                 )}
                               </b>
+                              {change && (
+                                <SeatChange change={change} tr={tr}>
+                                  {change.state === "queued" && cancel}
+                                </SeatChange>
+                              )}
+                              {change?.state === "leaving" && adds}
                               {!online &&
+                                !change &&
                                 (isAI
                                   ? tr(" (starting…)", "（启动中…）")
                                   : tr(" (offline)", "（离线）"))}
-                              {isAI && room.owner === name && (
+                              {isAI && room.owner === name && !change && (
                                 <button
                                   className="ai-remove"
-                                  disabled={state.demo?.seating}
                                   title={tr(
                                     "Remove this AI player",
                                     "移除这个 AI",
@@ -670,51 +725,28 @@ export default function Page() {
                                 </button>
                               )}
                             </>
+                          ) : change ? (
+                            <SeatChange change={change} tr={tr}>
+                              {cancel}
+                            </SeatChange>
                           ) : (
                             <div className="seat-open">
                               {!demo &&
                                 button(tr("Sit here", "入座"), () =>
                                   act("seat", { seat: index }),
                                 )}
-                              {/* Only the owner fills a free seat with an AI
-                                  player, and only with a kind the server has
-                                  set up. */}
-                              {room.owner === name && (
-                                <div
-                                  className={"ai-adds" + (demo ? " demo" : "")}
-                                >
-                                  {(state.aiKinds ?? []).map((kind) => (
-                                    <button
-                                      key={kind}
-                                      className="ai-add"
-                                      title={tr(...AI_PLAYERS[kind].hint)}
-                                      disabled={
-                                        demo &&
-                                        (state.demo.seating ||
-                                          (kind === "agent" &&
-                                            agentsFull(demo, room)))
-                                      }
-                                      onClick={() =>
-                                        act("addAI", { seat: index, kind })
-                                      }
-                                    >
-                                      {tr(
-                                        ...(demo
-                                          ? DEMO_ADD[kind]
-                                          : AI_PLAYERS[kind].add),
-                                      )}
-                                    </button>
-                                  ))}
-                                </div>
-                              )}
+                              {adds}
                             </div>
                           )}
                         </div>
                       );
                     })}
-                    <div className="center">
-                      {tr("Waiting for players...", "等待玩家……")}
-                    </div>
+                    {/* In a demo the line above the table says it. */}
+                    {!demo && (
+                      <div className="center">
+                        {tr("Waiting for players...", "等待玩家……")}
+                      </div>
+                    )}
                   </div>
                 )}
                 {g ? (

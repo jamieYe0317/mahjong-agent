@@ -441,6 +441,20 @@ input {
   line-height: 1;
   border-radius: 50%;
 }
+/* What a demo's table is about to do with a seat. */
+.seat-change {
+  margin: 0.3rem 0;
+  font-size: 0.8rem;
+  color: #dcebe4;
+}
+/* The name and the buttons for the next player do not fit below a portrait. */
+.seat.leaving .avatar {
+  display: none;
+}
+.s1.leaving,
+.s3.leaving {
+  top: 25%;
+}
 /* Marks a seat as an AI player, next to its name. */
 .ai-badge {
   display: inline-block;

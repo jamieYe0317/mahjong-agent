@@ -186,13 +186,14 @@ docker run --init -p 3000:3000 --env-file demo.env -e DEMO_TRUSTED_PROXY_HOPS=0 
 | `JWT_SECRET`                                                                                                               | random at each start | **Secret.** May stay empty: guests do not outlive the server.                                                                         |
 
 Before the first hand and between hands, visitors can remove an AI player and add
-an AI agent or a rule bot (Ebony) to the empty seat. Any mix is possible, with at
-most `DEMO_AGENT_SEATS_MAX` LLM seats. A hand starts when all seats are filled
-and connected; after 30 seconds a rule bot takes the place of an LLM seat that
-does not connect. Changing seats does not count as a move, so it does not keep an
-idle table open. Every LLM seat counts towards the budgets, so a hand with three
-costs about three times as much. To never use the LLM, set
-`DEMO_AGENT_SEATS_MAX=0`.
+an AI agent or a rule bot (Ebony) to the empty seat. Changes asked for while a
+player is still sitting down wait in line and are made one at a time. Any mix is
+possible, with at most `DEMO_AGENT_SEATS_MAX` LLM seats, those in line included.
+A hand starts when all seats are filled and connected; after 30 seconds a rule
+bot takes the place of an LLM seat that does not connect. Changing seats does not
+count as a move, so it does not keep an idle table open. Every LLM seat counts
+towards the budgets, so a hand with three costs about three times as much. To
+never use the LLM, set `DEMO_AGENT_SEATS_MAX=0`.
 
 The other settings of the agent have the values of
 [`harness/.env.example`](harness/.env.example) unless they are set. When the

@@ -274,24 +274,33 @@ function command(n, m) {
       leave(r, n, m.action === "stand");
       break;
     case "addAI":
-      // Only the owner adds an AI player, to a free seat, between rounds.
+      // Only the owner adds an AI player, to a free seat, between rounds. In
+      // a demo also to a seat whose player is about to leave.
       check(
         r &&
           !r.game &&
           r.owner === n &&
           Number.isInteger(m.seat) &&
-          r.seats[m.seat] === null &&
-          ai.kinds.includes(m.kind) &&
-          ai.hasRoom(),
+          (demo?.queued(n, m.seat) ||
+            (r.seats[m.seat] === null && ai.hasRoom())) &&
+          ai.kinds.includes(m.kind),
       );
       if (demo) demo.addAI(n, m.seat, m.kind);
       else ai.add(r, m.seat, m.kind);
       break;
-    case "removeAI":
-      check(r && !r.game && r.owner === n && Object.hasOwn(r.ai ?? {}, m.name));
-      if (demo) demo.removeAI(n, m.name);
+    case "removeAI": {
+      const seated = Object.hasOwn(r?.ai ?? {}, m.name);
+      // In a demo a player that has no name yet is called off by the seat.
+      check(
+        r &&
+          !r.game &&
+          r.owner === n &&
+          (seated || demo?.queued(n, m.seat)),
+      );
+      if (demo) demo.removeAI(n, seated ? r.seats.indexOf(m.name) : m.seat);
       else ai.remove(r, m.name);
       break;
+    }
     case "seat":
       check(
         r && !r.game && Number.isInteger(m.seat) && r.seats[m.seat] === null,
