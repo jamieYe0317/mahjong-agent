@@ -89,7 +89,7 @@ export function DemoBar({ demo, room, status, tr }) {
         </span>
       )}
       <a
-        href="https://github.com/TypingHare/mahjong-agent#readme"
+        href="https://github.com/jamieYe0317/mahjong-agent/tree/hosted-demo#readme"
         target="_blank"
         rel="noreferrer"
       >
